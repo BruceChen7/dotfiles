@@ -25,6 +25,19 @@ _G.profile = function(cmd, times)
   print(((vim.loop.hrtime() - start) / 1000000 / times) .. "ms")
 end
 
+-- Neovim 0.13.0-dev builds report `has("nvim-0.13") == 1` while `vim.uri` may
+-- not exist yet. Plugins (mini.files, mini.pick, oil.nvim) branch on that check
+-- and then index `vim.uri.*`, crashing with "attempt to index a nil value".
+-- Provide the module from the deprecated functions once; it is a no-op once a
+-- build ships the real `vim.uri`.
+if vim.uri == nil and vim.uri_to_fname ~= nil then
+  vim.uri = {
+    to_fname = vim.uri_to_fname,
+    from_fname = vim.uri_from_fname,
+    to_buf = vim.uri_to_bufnr,
+  }
+end
+
 local M = {}
 
 M.functions = {}
