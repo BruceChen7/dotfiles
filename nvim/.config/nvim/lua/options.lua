@@ -20,7 +20,7 @@ o.termguicolors = true
 -- - `h`: Disable the 'hlsearch' option when starting up.
 vim.o.shada = "!,'1000,<50,s30,h"
 
-o.timeoutlen = 800
+o.timeoutlen = 300
 o.ttimeout = true
 o.ttimeoutlen = 50
 o.tags = [[ ./.tags;,.tags ]]
@@ -47,9 +47,6 @@ o.colorcolumn = "120"
 
 -- 显示关标位置
 o.ruler = true
-
--- 延迟绘制（提升性能）
-o.lazyredraw = true
 
 --  设置缩进宽度
 o.sw = 4
