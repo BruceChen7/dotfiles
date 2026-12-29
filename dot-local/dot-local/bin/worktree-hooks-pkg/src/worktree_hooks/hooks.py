@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
 from worktree_hooks.ctx import WorktreeContext
-from worktree_hooks.rules import _read_toml
+from worktree_hooks.rules import _read_toml, config_root
 
 REPO_CONFIG_RELPATH = os.path.join(".pi", "worktree-hooks.toml")
 GLOBAL_CONFIG_ENV = "WORKTREE_HOOKS_CONFIG"
@@ -119,7 +119,7 @@ def run_hooks(
 ) -> int:
     """跑 ``on == event`` 的钩子，返回失败条数（调用方只 warn，不中断）。"""
     failures = 0
-    for hook in load_hooks(ctx.source_repo):
+    for hook in load_hooks(config_root(ctx.worktree_path, ctx.source_repo)):
         if hook.on != event:
             continue
         argv = render_argv(hook, ctx)
