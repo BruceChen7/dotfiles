@@ -33,6 +33,7 @@ from worktree_hooks.rules import (
     discover,
     format_action,
     inspect,
+    config_root,
     load_rules,
     merge_rules,
     parse_rules,
@@ -307,6 +308,62 @@ class TestInspectApplyClean(unittest.TestCase):
         matches = [rule.match for rule in load_rules(self.source)]
         self.assertIn("**/vendor", matches)
         self.assertNotIn("**/.nsh", matches)
+
+
+class TestWorktreeLocalConfigAndStale(unittest.TestCase):
+    """worktree 自己的规则/锁优先于主 checkout（否则从 worktree 验证是假阴性）。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        self.source = os.path.join(self.root, "source")
+        self.worktree = os.path.join(self.root, "wt")
+        os.makedirs(self.worktree)
+        _write(os.path.join(self.source, "app", ".nsh", "tsconfig.json"), "{}\n")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_config_root_prefers_worktree(self) -> None:
+        self.assertEqual(config_root(self.worktree, self.source), self.source)
+        toml = os.path.join(self.worktree, ".pi", "worktree-hooks.toml")
+        _write(
+            toml,
+            '[[rule]]\nmatch = "**/.nsh"\nkind = "linkdir"\nkeep = ["test"]\n',
+        )
+        self.assertEqual(config_root(self.worktree, self.source), self.worktree)
+        actions = build_plan(self.source, self.worktree)
+        rule = [a.rule for a in actions if a.path == "app/.nsh"][0]
+        self.assertEqual(rule.keep, ("test",))
+
+    def test_symlinked_node_modules_with_different_lock_is_stale(self) -> None:
+        app = os.path.join(self.source, "app")
+        _write(os.path.join(app, "package.json"), "{}\n")
+        _write(os.path.join(app, "package-lock.json"), '{"v": 1}\n')
+        marker = os.path.join(app, "node_modules", ".package-lock.json")
+        _write(marker, "{}\n")
+        os.utime(marker, (time.time() + 100, time.time() + 100))
+        os.makedirs(os.path.join(self.worktree, "app"), exist_ok=True)
+        os.symlink(
+            os.path.join(app, "node_modules"),
+            os.path.join(self.worktree, "app", "node_modules"),
+        )
+        _write(os.path.join(self.worktree, "app", "package-lock.json"), '{"v": 2}\n')
+
+        def stale_of() -> bool:
+            targets = inspect(
+                self.source,
+                self.worktree,
+                discover(self.source, load_rules(self.source)),
+            )
+            return [t for t in targets if t.path == "app/node_modules"][0].stale
+
+        self.assertTrue(stale_of(), "锁内容不一致必须判 stale（共享那份满足不了这边）")
+        _write(
+            os.path.join(self.worktree, "app", "package-lock.json"),
+            '{"v": 1}\n',
+        )
+        self.assertFalse(stale_of(), "锁一致且标记不旧时不判 stale")
 
 
 if __name__ == "__main__":

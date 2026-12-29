@@ -218,6 +218,11 @@ def format_action(action: Action, *, source_repo: str, worktree: str) -> Optiona
     if action.action == INSTALL:
         return f"would npm ci  {os.path.dirname(dst)}"
     if action.action == REINSTALL:
+        if _locks_differ(dst, src):
+            return (
+                f"would npm ci  {os.path.dirname(dst)}"
+                f"（{action.path} 的锁与主 checkout 不一致，断链本地装）"
+            )
         return f"would npm ci  {os.path.dirname(dst)}（{action.path} 落后于清单）"
     if action.action == WARN:
         return f"warn        {action.path} 在 {worktree} 和主 checkout 里都没有（本机私参？跳过）"
@@ -354,11 +359,12 @@ def discover(source_repo: str, rules: Sequence[Rule]) -> List[Tuple[str, Rule]]:
     return found
 
 
-def _is_stale_deps(node_modules: str) -> bool:
+def _is_stale_deps(node_modules: str, manifest_dir: str) -> bool:
     """依赖是否落后于清单（只看 mtime，不跑 npm —— 这在每次 make 的路径上）。
 
     安装标记 ``node_modules/.package-lock.json`` 是 npm 自己写的；缺了就不判落后
-    （手搓 / fixture 目录猜错了会变成每次重装）。
+    （手搓 / fixture 目录猜错了会变成每次重装）。``manifest_dir`` 是那份
+    node_modules 真正装在哪的父目录（symlink 时是主 checkout，不是 worktree）。
     """
     marker = os.path.join(node_modules, ".package-lock.json")
     if not os.path.isfile(marker):
@@ -367,15 +373,33 @@ def _is_stale_deps(node_modules: str) -> bool:
         marker_mtime = os.path.getmtime(marker)
     except OSError:
         return False
-    parent = os.path.dirname(node_modules)
     for name in ("package.json", "package-lock.json"):
-        manifest = os.path.join(parent, name)
+        manifest = os.path.join(manifest_dir, name)
         try:
             if os.path.getmtime(manifest) > marker_mtime:
                 return True
         except OSError:
             continue
     return False
+
+
+def _locks_differ(dst: str, src: str) -> bool:
+    """共享 symlink 的锁与本仓库/分支的锁是否不是同一份内容。
+
+    内容不同意味着共享那份 node_modules 是按另一份锁装的（主 checkout 停在旧
+    提交，或分支带了新依赖）—— 一份安装满足不了两边，得在 worktree 本地装。
+    """
+    if not os.path.islink(dst):
+        return False
+    wt_lock = os.path.join(os.path.dirname(dst), "package-lock.json")
+    src_lock = os.path.join(os.path.dirname(src), "package-lock.json")
+    if not (os.path.isfile(wt_lock) and os.path.isfile(src_lock)):
+        return False
+    try:
+        with open(wt_lock, "rb") as a, open(src_lock, "rb") as b:
+            return a.read() != b.read()
+    except OSError:
+        return False
 
 
 def inspect(
@@ -397,7 +421,10 @@ def inspect(
         have_source = src != dst and os.path.lexists(src)
         stale = False
         if rule.kind == NODE_MODULES and have_target:
-            stale = _is_stale_deps(os.path.realpath(dst))
+            real = os.path.realpath(dst)
+            stale = _locks_differ(dst, src) or _is_stale_deps(
+                real, os.path.dirname(real),
+            )
         targets.append(
             Target(
                 path=path,
@@ -410,9 +437,21 @@ def inspect(
     return targets
 
 
+def config_root(worktree: str, source_repo: str = "") -> str:
+    """读仓库级配置的根：worktree 自己带 ``.pi/worktree-hooks.toml`` 就用它。
+
+    worktree 里改规则后立刻生效，否则从 worktree 验证规则改动看到的是主 checkout
+    那份旧表（假阴性）。worktree 没有这份文件时回退到主 checkout。
+    """
+    worktree = os.path.abspath(worktree)
+    if os.path.isfile(os.path.join(worktree, REPO_CONFIG_RELPATH)):
+        return worktree
+    return source_repo or worktree
+
+
 def build_plan(source_repo: str, worktree: str) -> Tuple[Action, ...]:
     """:func:`load_rules` → :func:`discover` → :func:`inspect` → :func:`plan`。"""
-    rules = load_rules(source_repo)
+    rules = load_rules(config_root(worktree, source_repo))
     return plan(inspect(source_repo, worktree, discover(source_repo, rules)))
 
 
@@ -491,17 +530,31 @@ def apply(
             continue
 
         if action.action in (INSTALL, REINSTALL):
-            # 目标可能是 symlink：绝不在 link 里跑 npm ci（npm 会把自己那个 link 删掉
-            # 换成真目录，一份依赖共享给所有 worktree 的前提就没了），要 cd 进真目录。
-            directory = (
-                os.path.dirname(os.path.realpath(dst))
-                if action.action == REINSTALL
-                else os.path.dirname(dst)
-            )
-            if dry_run:
-                detail = "（落后于清单）" if action.action == REINSTALL else ""
-                print(f"would npm ci  {directory}{detail}")
-                continue
+            if action.action == REINSTALL and _locks_differ(dst, src):
+                # 共享那份按主 checkout 的锁装的，装不出本 worktree 的锁：断链本地装。
+                directory = os.path.dirname(dst)
+                if dry_run:
+                    print(
+                        f"would npm ci  {directory}"
+                        f"（{action.path} 的锁与主 checkout 不一致，断链本地装）",
+                    )
+                    continue
+                try:
+                    os.unlink(dst)
+                except OSError:
+                    pass
+            else:
+                # 目标可能是 symlink：绝不在 link 里跑 npm ci（npm 会把自己那个 link
+                # 删掉换成真目录，一份依赖共享给所有 worktree 的前提就没了），要进真目录。
+                directory = (
+                    os.path.dirname(os.path.realpath(dst))
+                    if action.action == REINSTALL
+                    else os.path.dirname(dst)
+                )
+                if dry_run:
+                    detail = "（落后于清单）" if action.action == REINSTALL else ""
+                    print(f"would npm ci  {directory}{detail}")
+                    continue
             if _run_npm_ci(directory):
                 print(f"  [ok] npm ci {directory}", file=sys.stderr)
                 result.installed += 1
@@ -542,7 +595,7 @@ def clean(
     source_repo = os.path.abspath(source_repo)
     worktree = os.path.abspath(worktree)
     result = Result()
-    rules = load_rules(source_repo)
+    rules = load_rules(config_root(worktree, source_repo))
 
     for path, rule in discover(source_repo, rules):
         src = os.path.join(source_repo, path)

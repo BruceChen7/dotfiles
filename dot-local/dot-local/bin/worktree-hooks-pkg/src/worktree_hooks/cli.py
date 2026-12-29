@@ -242,15 +242,20 @@ def cmd_list(ctx: WorktreeContext, *, dry_run: bool = False) -> None:
     print(f"worktree:     {ctx.worktree_path}", file=sys.stderr)
     print(f"worktree_name: {ctx.worktree_name}", file=sys.stderr)
     print(f"config:       {rules_mod.global_config_path()}", file=sys.stderr)
+    repo_root = rules_mod.config_root(ctx.worktree_path, ctx.source_repo)
+    print(
+        f"repo config:  {os.path.join(repo_root, rules_mod.REPO_CONFIG_RELPATH)}",
+        file=sys.stderr,
+    )
 
-    rules = rules_mod.load_rules(ctx.source_repo)
+    rules = rules_mod.load_rules(repo_root)
     print("rules:", file=sys.stderr)
     for rule in rules:
         keep = f" keep={','.join(rule.keep)}" if rule.keep else ""
         print(f"  {rule.match:24} {rule.kind}{keep}", file=sys.stderr)
 
     print("hooks:", file=sys.stderr)
-    hooks = hooks_mod.load_hooks(ctx.source_repo)
+    hooks = hooks_mod.load_hooks(repo_root)
     if not hooks:
         print("  (none)", file=sys.stderr)
     for hook in hooks:
